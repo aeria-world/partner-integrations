@@ -40,6 +40,9 @@ This document provides guidance on integrating external parking solutions with A
 - **Mark Exit of a Vehicle**
     - Partner calls this api to inform Aeria whenever a vehicle exits the parking facility.
 
+- **List Whitelisted Vehicles** (`POST /partner/v1/parking/whitelisted-vehicles`)
+    - Partner calls this api to fetch the vehicles whitelisted at the site, e.g. to keep a local allow-list for offline gate decisions. All filters (`from`/`to` with a time zone offset, `vehicleType`, `registrationNumber`, `tenantId`, `limit`/`offset`) are optional and travel in the signed body.
+
 ### Signing Requests with Secret Key:
 
 For enhanced security, Aeria requires you to sign every request sent to their API with your Secret Key. Here's the signing process:
