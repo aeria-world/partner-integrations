@@ -76,6 +76,67 @@ components:
           type: string
         name:
           type: string
+    WhitelistedVehicle:
+      type: object
+      description: >-
+        A vehicle whitelisted at the site. Keys without a value are left out:
+        make/model are often unknown, and tenant/user keys appear only when set.
+      properties:
+        whitelistId:
+          type: string
+          description: Whitelist record id
+          example: 00000000-0000-0000-0000-000000000000
+        registrationNumber:
+          type: string
+          example: HR26AB1234
+        vehicleType:
+          type: string
+          enum: [ 4w, 2w ]
+          example: 4w
+        createdAt:
+          type: string
+          format: date-time
+          description: When the vehicle was whitelisted (UTC)
+          example: 2026-11-01T06:30:00.000Z
+        validFrom:
+          type: string
+          format: date
+          example: 2026-11-01
+        validTill:
+          type: string
+          format: date
+          example: 9999-12-31
+        make:
+          type: string
+          example: Honda
+        model:
+          type: string
+          example: City
+        usageType:
+          type: string
+          enum: [ personal, company ]
+          example: personal
+        managedBy:
+          type: string
+          enum: [ site, organisation, user ]
+          example: user
+        tenantId:
+          type: string
+          description: Tenant id, as request-entry / request-exit return it
+          example: 00000000-0000-0000-0000-000000000000
+        tenantName:
+          type: string
+          example: AWD
+        userId:
+          type: string
+          example: 00000000-0000-0000-0000-000000000000
+      required:
+        - whitelistId
+        - registrationNumber
+        - vehicleType
+        - createdAt
+        - validFrom
+        - validTill
     Collection:
       type: object
       properties:
@@ -353,8 +414,182 @@ paths:
                       defaultVisitorCategoryId: 00000000-0000-0000-0000-000000000001
         '401':
           $ref: '#/components/responses/Unauthorized'
-        '422': 
+        '422':
           $ref: '#/components/responses/UnprocessableContent'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /partner/v1/parking/whitelisted-vehicles:
+    post:
+      tags:
+        - Parking Operations
+      summary: Api for listing the vehicles whitelisted at the site
+      description: >-
+        Returns the vehicles whitelisted at the site behind the integration.
+        It is a POST so the filters travel in the signed body (the signature does
+        not cover the query string). Every filter is optional; send `{}` for all
+        vehicles. Vehicles are ordered by `createdAt`, oldest first. Without
+        `limit` and `offset` all matching vehicles are returned in one response.
+      parameters:
+        - $ref: '#/components/parameters/signatureHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                from:
+                  type: string
+                  format: date-time
+                  description: >-
+                    Whitelisted at or after this instant. ISO-8601 and must carry a
+                    time zone offset (`Z`, `+05:30` or `+0530`).
+                  example: 2026-11-01T00:00:00+05:30
+                to:
+                  type: string
+                  format: date-time
+                  description: >-
+                    Whitelisted before this instant. ISO-8601 with a time zone
+                    offset; must be after `from` when both are sent.
+                  example: 2026-12-01T00:00:00+05:30
+                vehicleType:
+                  type: string
+                  enum: [ 4w, 2w ]
+                  example: 4w
+                registrationNumber:
+                  type: string
+                  maxLength: 50
+                  description: Exact registration number; matched case-insensitively.
+                  example: HR26AB1234
+                tenantId:
+                  type: string
+                  format: uuid
+                  description: Only vehicles of this tenant. The tenant must have parking behind this integration.
+                  example: 00000000-0000-0000-0000-000000000000
+                limit:
+                  type: integer
+                  minimum: 1
+                  description: Page size; all rows when absent.
+                  example: 100
+                offset:
+                  type: integer
+                  minimum: 0
+                  description: Rows to skip; 0 when absent.
+                  example: 0
+            example:
+              from: 2026-11-01T00:00:00+05:30
+              to: 2026-12-01T00:00:00+05:30
+              vehicleType: 4w
+              limit: 100
+              offset: 0
+      responses:
+        '200':
+          description: Ok
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message:
+                    type: string
+                    example: Success
+                  data:
+                    type: object
+                    properties:
+                      vehicles:
+                        type: array
+                        items:
+                          $ref: '#/components/schemas/WhitelistedVehicle'
+                      totalRecords:
+                        type: integer
+                        description: Vehicles matching the filters, before limit/offset
+                        example: 3412
+                      hasNext:
+                        type: boolean
+                        description: More vehicles after this page (always false when limit/offset are not sent)
+                        example: true
+                    required:
+                      - vehicles
+                      - totalRecords
+                      - hasNext
+                    example:
+                      vehicles:
+                        - whitelistId: 00000000-0000-0000-0000-000000000000
+                          registrationNumber: HR26AB1234
+                          vehicleType: 4w
+                          createdAt: 2026-11-01T06:30:00.000Z
+                          validFrom: 2026-11-01
+                          validTill: 9999-12-31
+                          make: Honda
+                          model: City
+                          usageType: personal
+                          managedBy: user
+                          tenantId: 00000000-0000-0000-0000-000000000001
+                          tenantName: AWD
+                          userId: 00000000-0000-0000-0000-000000000002
+                        - whitelistId: 00000000-0000-0000-0000-000000000003
+                          registrationNumber: DL01AA0007
+                          vehicleType: 2w
+                          createdAt: 2026-11-02T09:00:00.000Z
+                          validFrom: 2026-11-02
+                          validTill: 2026-12-31
+                          managedBy: site
+                      totalRecords: 3412
+                      hasNext: true
+        '400':
+          description: >-
+            Invalid filters or an unreadable signature. Two body shapes:
+            body validation (a timestamp without an offset, a value that is not
+            ISO-8601, an unknown vehicleType, a bad UUID, a limit/offset out of
+            range) returns `code` 999 with `message` as an array of strings;
+            `to` not after `from`, or a tenantId with no parking behind this
+            integration, returns `code` 900 with `message` as a single string.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  statusCode:
+                    type: integer
+                    example: 400
+                  response:
+                    type: object
+                    properties:
+                      message:
+                        oneOf:
+                          - type: string
+                          - type: array
+                            items:
+                              type: string
+                      code:
+                        type: integer
+                        enum: [ 900, 999 ]
+                      error:
+                        type: string
+                        example: Bad Request
+                    required:
+                      - message
+                      - code
+              examples:
+                validation:
+                  summary: Body validation failed (code 999)
+                  value:
+                    statusCode: 400
+                    response:
+                      message:
+                        - from must include a time zone offset
+                      code: 999
+                      error: Bad Request
+                invalidRange:
+                  summary: to is not after from (code 900)
+                  value:
+                    statusCode: 400
+                    response:
+                      message: to must be after from
+                      code: 900
+        '401':
+          $ref: '#/components/responses/Unauthorized'
         '500':
           $ref: '#/components/responses/InternalServerError'
 
@@ -486,7 +721,14 @@ paths:
       tags: 
         - Parking Operations
       summary: Log the entry and exit of a vehicle
-      description: Partner will log the entry and exit of a vehicle that was allowed offline
+      description: >-
+        Partner logs the entry and exit of a vehicle that was allowed offline.
+        Each log identifies the movement in exactly one of two ways:
+        (a) a vehicle already known from a request-entry / request-exit call is
+        logged with its `id` (the id returned by that call) and `categoryId`; or
+        (b) a vehicle allowed via a booking or reservation webhook is logged with
+        the `reservationId` that was delivered on that webhook. Exactly one of the
+        two forms must be present per log entry.
       parameters:
         - $ref: '#/components/parameters/signatureHeader'
       requestBody:
@@ -496,36 +738,71 @@ paths:
             schema:
               type: array
               items:
-                type: object
-                properties:
-                  id:
-                    type: string
-                    example: 00000000-0000-0000-0000-000000000000
-                  vehicleNo:
-                    type: string
-                    example: DL01AA0007
-                  time:
-                    type: string
-                    example: 2022-01-01T00:00:00Z
-                  type:
-                    type: string
-                    example: entry
-                    anyOf:
-                      - type: string
-                        enum: [ entry, exit ]
-                  categoryId:
-                    type: string
-                    example: 00000000-0000-0000-0000-000000000000
-                  barrierId:
-                    type: string
-                    example: some-barrier-id
-                  collection:
-                    $ref: '#/components/schemas/Collection'
-                required:
-                  - vehicleNo
-                  - time
-                  - type
-                  - categoryId
+                oneOf:
+                  - type: object
+                    title: Identified by vehicle log
+                    description: For a vehicle known from a request-entry / request-exit call.
+                    properties:
+                      vehicleNo:
+                        type: string
+                        example: DL01AA0007
+                      time:
+                        type: string
+                        example: 2022-01-01T00:00:00Z
+                      type:
+                        type: string
+                        example: entry
+                        anyOf:
+                          - type: string
+                            enum: [ entry, exit ]
+                      barrierId:
+                        type: string
+                        example: some-barrier-id
+                      collection:
+                        $ref: '#/components/schemas/Collection'
+                      id:
+                        type: string
+                        example: 00000000-0000-0000-0000-000000000000
+                        description: The id returned by the request-entry / request-exit call.
+                      categoryId:
+                        type: string
+                        example: 00000000-0000-0000-0000-000000000000
+                    required:
+                      - vehicleNo
+                      - time
+                      - type
+                      - id
+                      - categoryId
+                  - type: object
+                    title: Identified by reservation
+                    description: For a vehicle allowed via a booking or reservation webhook.
+                    properties:
+                      vehicleNo:
+                        type: string
+                        example: DL01AA0007
+                      time:
+                        type: string
+                        example: 2022-01-01T00:00:00Z
+                      type:
+                        type: string
+                        example: entry
+                        anyOf:
+                          - type: string
+                            enum: [ entry, exit ]
+                      barrierId:
+                        type: string
+                        example: some-barrier-id
+                      collection:
+                        $ref: '#/components/schemas/Collection'
+                      reservationId:
+                        type: string
+                        example: 00000000-0000-0000-0000-000000000000
+                        description: The reservation reference delivered on the booking / reservation webhook.
+                    required:
+                      - vehicleNo
+                      - time
+                      - type
+                      - reservationId
       responses:
         '200':
           description: OK
@@ -721,8 +998,12 @@ paths:
                 userId:
                   type: string
                   example: user1-0000-0000-0000-000000000000
-                allowedRegistartionNumbers:
+                allowedRegistrationNumbers:
                   type: array
+                  description: >-
+                    NOTE: the live partner endpoint currently requires the field
+                    name 'allowedRegistartionNumbers' (misspelled). Rename pending
+                    partner migration.
                   items:
                     type: string
                     example: MH01AB1234
@@ -744,7 +1025,7 @@ paths:
               required:
                 - integrationId
                 - userId
-                - registeredVehicles
+                - allowedRegistrationNumbers
                 - bay
       responses:
         '200':
@@ -773,7 +1054,7 @@ paths:
                 userId:
                   type: string
                   example: user1-0000-0000-0000-000000000000
-                allowedRegistartionNumbers:
+                allowedRegistrationNumbers:
                   type: array
                   items:
                     type: string
@@ -799,7 +1080,7 @@ paths:
               required:
                 - integrationId
                 - userId
-                - registeredVehicles
+                - allowedRegistrationNumbers
                 - flexiCategoryIds
       responses:
         '200':
@@ -858,7 +1139,7 @@ paths:
                 bookingId:
                   type: string
                   example: user1-0000-0000-0000-000000000000
-                allowedRegistartionNumbers:
+                allowedRegistrationNumbers:
                   type: array
                   items:
                     type: string
@@ -880,7 +1161,7 @@ paths:
               required:
                 - integrationId
                 - bookingId
-                - allowedRegistartionNumbers
+                - allowedRegistrationNumbers
                 - vehicleType
                 - validFrom
                 - validTill
