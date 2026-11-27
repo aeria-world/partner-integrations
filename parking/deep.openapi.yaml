@@ -539,9 +539,12 @@ paths:
                       hasNext: true
         '400':
           description: >-
-            Invalid filters, e.g. a timestamp without an offset, `to` not after
-            `from`, an unknown vehicleType, or a tenantId with no parking behind
-            this integration.
+            Invalid filters or an unreadable signature. Two body shapes:
+            body validation (a timestamp without an offset, a value that is not
+            ISO-8601, an unknown vehicleType, a bad UUID, a limit/offset out of
+            range) returns `code` 999 with `message` as an array of strings;
+            `to` not after `from`, or a tenantId with no parking behind this
+            integration, returns `code` 900 with `message` as a single string.
           content:
             application/json:
               schema:
@@ -554,15 +557,39 @@ paths:
                     type: object
                     properties:
                       message:
-                        type: string
-                        example: to must be after from
+                        oneOf:
+                          - type: string
+                          - type: array
+                            items:
+                              type: string
                       code:
                         type: integer
-                        example: 900
+                        enum: [ 900, 999 ]
+                      error:
+                        type: string
+                        example: Bad Request
+                    required:
+                      - message
+                      - code
+              examples:
+                validation:
+                  summary: Body validation failed (code 999)
+                  value:
+                    statusCode: 400
+                    response:
+                      message:
+                        - from must include a time zone offset
+                      code: 999
+                      error: Bad Request
+                invalidRange:
+                  summary: to is not after from (code 900)
+                  value:
+                    statusCode: 400
+                    response:
+                      message: to must be after from
+                      code: 900
         '401':
           $ref: '#/components/responses/Unauthorized'
-        '422':
-          $ref: '#/components/responses/UnprocessableContent'
         '500':
           $ref: '#/components/responses/InternalServerError'
 
