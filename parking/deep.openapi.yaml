@@ -486,7 +486,14 @@ paths:
       tags: 
         - Parking Operations
       summary: Log the entry and exit of a vehicle
-      description: Partner will log the entry and exit of a vehicle that was allowed offline
+      description: >-
+        Partner logs the entry and exit of a vehicle that was allowed offline.
+        Each log identifies the movement in exactly one of two ways:
+        (a) a vehicle already known from a request-entry / request-exit call is
+        logged with its `id` (the id returned by that call) and `categoryId`; or
+        (b) a vehicle allowed via a booking or reservation webhook is logged with
+        the `reservationId` that was delivered on that webhook. Exactly one of the
+        two forms must be present per log entry.
       parameters:
         - $ref: '#/components/parameters/signatureHeader'
       requestBody:
@@ -496,36 +503,71 @@ paths:
             schema:
               type: array
               items:
-                type: object
-                properties:
-                  id:
-                    type: string
-                    example: 00000000-0000-0000-0000-000000000000
-                  vehicleNo:
-                    type: string
-                    example: DL01AA0007
-                  time:
-                    type: string
-                    example: 2022-01-01T00:00:00Z
-                  type:
-                    type: string
-                    example: entry
-                    anyOf:
-                      - type: string
-                        enum: [ entry, exit ]
-                  categoryId:
-                    type: string
-                    example: 00000000-0000-0000-0000-000000000000
-                  barrierId:
-                    type: string
-                    example: some-barrier-id
-                  collection:
-                    $ref: '#/components/schemas/Collection'
-                required:
-                  - vehicleNo
-                  - time
-                  - type
-                  - categoryId
+                oneOf:
+                  - type: object
+                    title: Identified by vehicle log
+                    description: For a vehicle known from a request-entry / request-exit call.
+                    properties:
+                      vehicleNo:
+                        type: string
+                        example: DL01AA0007
+                      time:
+                        type: string
+                        example: 2022-01-01T00:00:00Z
+                      type:
+                        type: string
+                        example: entry
+                        anyOf:
+                          - type: string
+                            enum: [ entry, exit ]
+                      barrierId:
+                        type: string
+                        example: some-barrier-id
+                      collection:
+                        $ref: '#/components/schemas/Collection'
+                      id:
+                        type: string
+                        example: 00000000-0000-0000-0000-000000000000
+                        description: The id returned by the request-entry / request-exit call.
+                      categoryId:
+                        type: string
+                        example: 00000000-0000-0000-0000-000000000000
+                    required:
+                      - vehicleNo
+                      - time
+                      - type
+                      - id
+                      - categoryId
+                  - type: object
+                    title: Identified by reservation
+                    description: For a vehicle allowed via a booking or reservation webhook.
+                    properties:
+                      vehicleNo:
+                        type: string
+                        example: DL01AA0007
+                      time:
+                        type: string
+                        example: 2022-01-01T00:00:00Z
+                      type:
+                        type: string
+                        example: entry
+                        anyOf:
+                          - type: string
+                            enum: [ entry, exit ]
+                      barrierId:
+                        type: string
+                        example: some-barrier-id
+                      collection:
+                        $ref: '#/components/schemas/Collection'
+                      reservationId:
+                        type: string
+                        example: 00000000-0000-0000-0000-000000000000
+                        description: The reservation reference delivered on the booking / reservation webhook.
+                    required:
+                      - vehicleNo
+                      - time
+                      - type
+                      - reservationId
       responses:
         '200':
           description: OK

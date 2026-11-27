@@ -4,6 +4,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { load, save, COLLECTIONS } = require('./src/db');
 const { callMsParking, classifyResult, payloadOf } = require('./src/msparking');
+const { recordMovement } = require('./src/movements');
 
 const PORT = process.env.PORT || 4100;
 const app = express();
@@ -150,6 +151,28 @@ app.post('/api/call', async (req, res) => {
         const catId = data.categoryId || (occ && occ.category && occ.category.id);
         const vt = occ && occ.vehicleType;
         if (catId && vt) adjustAvailability(db, siteId, catId, vt, 1);
+    }
+
+    // Record every online barrier open (request-entry/exit that lifted the boom)
+    // so getLogs can return it alongside offline opens. Done before updateOccupancy
+    // so an exit can still read its category off the occupancy row.
+    if ((action === 'request-entry' || action === 'request-exit') && (outcome === 'ALLOWED' || outcome === 'REPORTED_OK')) {
+        const plate = extractReg(action, body);
+        const type = action === 'request-entry' ? 'entry' : 'exit';
+        let categoryId = data.category && data.category.id;
+        if (!categoryId) {
+            const occ = db.occupancy.find((o) => o.siteId === siteId && o.registrationNumber === plate);
+            categoryId = data.categoryId || (occ && occ.category && occ.category.id) || null;
+        }
+        recordMovement(db, {
+            siteId,
+            integrationId: conn.binding.integrationId,
+            registrationNumber: plate,
+            type,
+            categoryId,
+            barrierId: barrierId || null,
+            source: 'online',
+        });
     }
 
     // Maintain the local occupancy board on successful entry/exit.

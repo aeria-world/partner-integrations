@@ -63,6 +63,7 @@ const state = {
     injection: 'none',
     lastResult: null,
     boomTimers: {}, // per-barrier boom animation timers, keyed by barrierId
+    pendingMlog: {}, // per-lane movement-log element awaiting "Log movement", keyed by laneKey
 };
 
 const db = () => state.db;
@@ -292,6 +293,14 @@ function laneBoxHtml(b, code) {
             <span class="boom-state" id="bs-${esc(key)}">CLOSED</span>
         </div>
         <div class="lane-verdict" id="verdict-${esc(key)}">${verdict}</div>
+        <div class="lane-scan">
+            <input class="lane-scan-inp" data-bid="${esc(b.id)}" data-code="${esc(code)}" placeholder="Reg. no — scan at gate" autocomplete="off" />
+            <button class="btn sm primary lane-scan-btn" data-bid="${esc(b.id)}" data-code="${esc(code)}">Scan</button>
+        </div>
+        <div class="lane-mlog" id="mlog-${esc(key)}" hidden>
+            <div class="lane-mlog-info" id="mloginfo-${esc(key)}"></div>
+            <button class="btn sm lane-mlog-btn" data-bid="${esc(b.id)}" data-code="${esc(code)}">Log movement</button>
+        </div>
     </div>`;
 }
 BINDERS.console = (root) => {
@@ -307,6 +316,18 @@ BINDERS.console = (root) => {
     }));
     // Info icon → modal with that lane's last request/response.
     $$('.binfo', root).forEach((b) => b.addEventListener('click', () => showLaneModal(b.dataset.bid, b.dataset.code)));
+    // Per-lane offline scan: button or Enter in the box.
+    $$('.lane-scan-btn', root).forEach((btn) => btn.addEventListener('click', () => {
+        const inp = btn.closest('.lane-scan') && btn.closest('.lane-scan').querySelector('.lane-scan-inp');
+        onScan(root, btn.dataset.bid, btn.dataset.code, inp ? inp.value : '');
+    }));
+    $$('.lane-scan-inp', root).forEach((inp) => inp.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') { e.preventDefault(); onScan(root, inp.dataset.bid, inp.dataset.code, inp.value); }
+    }));
+    // Per-lane "Log movement" fires the movement-logs API for the last scan-open.
+    $$('.lane-mlog-btn', root).forEach((btn) => btn.addEventListener('click', () => onLogMovement(root, btn.dataset.bid, btn.dataset.code)));
+    // Restore any movement-log boxes still pending from before a re-render.
+    Object.keys(state.pendingMlog).forEach((key) => { if (state.pendingMlog[key]) showMlogBox(key, state.pendingMlog[key]); });
     $('#lc-req', root).addEventListener('change', () => renderReqFields(root));
     renderReqFields(root);
     $('#lc-send', root).addEventListener('click', () => onSend(root));
@@ -512,6 +533,159 @@ function forceOpen() {
     driveBoom(key, 'ALLOWED');
     const el = document.getElementById('verdict-' + key);
     if (el) el.innerHTML = `<span class="result-tag tag-ALLOWED">FORCE OPENED</span> <span style="opacity:.7">manual override (not sent)</span>`;
+}
+
+// =====================================================================
+// Offline scan (Phase 2): a vehicle presents at a lane; decide from the
+// webhook-delivered state in db.json whether to open the barrier locally.
+// =====================================================================
+function isExpired(validTill, now) {
+    if (!validTill) return false; // no bound = never expires
+    const t = Date.parse(validTill);
+    return !Number.isNaN(t) && t < now;
+}
+const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
+
+// Decide the outcome for plate P at barrier b, from allows → bookings → whitelist.
+// Returns { open, type, source, reservationId?, logId?, categoryId?, consume?, message, fallback?, recordRef? }.
+function resolveScan(plate, b) {
+    const now = Date.now();
+    const sid = state.siteId;
+    // For a 'both' gate, decide entry vs exit from whether the car is inside. Online
+    // entries land in occupancy; offline opens don't, so also consult the last
+    // recorded movement (an 'entry' with no later 'exit' means it's still inside).
+    const occInside = !!occupancyForSite(sid).find((o) => o.registrationNumber === plate);
+    const lastMv = [...(db().movements || [])].reverse().find((m) => m.siteId === sid && m.registrationNumber === plate);
+    const inside = occInside || (lastMv && lastMv.type === 'entry');
+    const type = b.direction === 'entry' ? 'entry' : b.direction === 'exit' ? 'exit' : (inside ? 'exit' : 'entry');
+
+    // 1. allowEntry / allowExit — a pre-authorised pass for this exact movement.
+    const allow = (db().allows || []).find((a) => a.siteId === sid && a.registrationNumber === plate && a.type === type && !isExpired(a.validTill, now));
+    if (allow) {
+        return { open: true, type, source: 'allow', reservationId: allow.reservationId || null, logId: allow.logId || null, categoryId: allow.categoryId || null, recordRef: allow, message: `allow${cap(type)} pass` };
+    }
+
+    // 2. booking — single-use, consumed on exit; buffer applies to entry only.
+    const booking = (db().bookings || []).find((bk) => bk.siteId === sid && !bk.consumed && (bk.registrationNumbers || []).includes(plate));
+    if (booking) {
+        const from = Date.parse(booking.validFrom);
+        const till = Date.parse(booking.validTill);
+        const buffer = (booking.bufferTimeInMinutes || 0) * 60000;
+        if (type === 'entry') {
+            if (now >= from - buffer && now <= till) return { open: true, type, source: 'booking', reservationId: booking.reservationId || null, recordRef: booking, message: 'booking entry (within window + buffer)' };
+            return { open: false, type, source: 'booking', message: now < from - buffer ? 'booking not yet valid' : 'booking window passed', fallback: 'request-entry', recordRef: booking };
+        }
+        // exit: on/before validTill → let out directly; after → needs an allowExit, else request-exit fallback.
+        if (now <= till) return { open: true, type, source: 'booking', reservationId: booking.reservationId || null, recordRef: booking, consume: true, message: 'booking exit (within window)' };
+        const ax = (db().allows || []).find((a) => a.siteId === sid && a.registrationNumber === plate && a.type === 'exit' && !isExpired(a.validTill, now));
+        if (ax) return { open: true, type, source: 'allow', reservationId: ax.reservationId || null, logId: ax.logId || null, categoryId: ax.categoryId || null, recordRef: booking, consume: true, message: 'booking exit after window (allowExit)' };
+        return { open: false, type, source: 'booking', message: 'exit after window — needs allowExit; falling back to request-exit', fallback: 'request-exit', recordRef: booking };
+    }
+
+    // 3. reserved whitelist — reusable within its validity (buffer on entry).
+    const wl = (db().webhookWhitelist || []).find((w) => w.siteId === sid && (w.registrationNumbers || []).includes(plate));
+    if (wl) {
+        const from = wl.validFrom ? Date.parse(wl.validFrom) : -Infinity;
+        const till = wl.validTill ? Date.parse(wl.validTill) : Infinity;
+        const buffer = (wl.bufferTimeInMinutes || 0) * 60000;
+        const lo = from === -Infinity ? -Infinity : from - buffer;
+        if (now >= lo && now <= till) return { open: true, type, source: 'whitelist', reservationId: wl.reservationId || null, recordRef: wl, message: `reserved user ${type}` };
+        return { open: false, type, source: 'whitelist', message: 'reserved validity not active', fallback: type === 'entry' ? 'request-entry' : 'request-exit', recordRef: wl };
+    }
+
+    // 4. unknown to the offline DB — hand off to the online request flow.
+    return { open: false, type, source: 'none', message: `not in offline DB — use request-${type}`, fallback: type === 'entry' ? 'request-entry' : 'request-exit' };
+}
+
+// Make a lane the active one for the request builder (mirrors the radio handler).
+function setActiveLane(root, bid, code) {
+    setSel('barrierId', bid); setSel('barrierCode', code);
+    const key = laneKey(bid, code);
+    $$('.lane-box', root).forEach((box) => box.classList.toggle('selected', box.dataset.key === key));
+    const disp = $('#lc-code-display', root); if (disp) disp.value = code;
+    const bn = $('#lc-code-barrier', root); if (bn) { const bb = db().barriers.find((x) => x.id === bid); bn.textContent = bb ? bb.name : ''; }
+    const radio = $$('input[name="lc-lane"]', root).find((r) => r.value === key); if (radio) radio.checked = true;
+}
+
+// Point the request builder at a fallback request-entry/exit, prefilled with the scanned plate.
+function prefillRequest(root, fallback, plate) {
+    const sel = $('#lc-req', root); if (!sel || !fallback) return;
+    sel.value = fallback;
+    renderReqFields(root);
+    const reg = $('#f-reg', root); if (reg) reg.value = plate;
+}
+
+// Build the single movement-logs element for an offline open (reservationId branch, else id+categoryId).
+function buildMlogElement(plate, r, code) {
+    const el = { vehicleNo: plate, time: new Date().toISOString(), type: r.type, barrierId: code };
+    if (r.reservationId) el.reservationId = r.reservationId;
+    else { el.id = r.logId || null; el.categoryId = r.categoryId || null; }
+    return el;
+}
+function showMlogBox(key, elem) {
+    const box = document.getElementById('mlog-' + key); if (!box) return;
+    const info = document.getElementById('mloginfo-' + key);
+    const idLine = elem.reservationId
+        ? `reservationId ${elem.reservationId}`
+        : `id ${elem.id || '—'} · categoryId ${elem.categoryId || '—'}`;
+    if (info) info.innerHTML = `<span class="badge ${elem.type}">${elem.type}</span> <b>${esc(elem.vehicleNo)}</b><br><span class="mono" style="font-size:11px">${esc(idLine)}</span>`;
+    box.hidden = false;
+}
+function hideMlogBox(key) { const b = document.getElementById('mlog-' + key); if (b) b.hidden = true; }
+
+async function onScan(root, bid, code, plate) {
+    plate = (plate || '').trim().toUpperCase();
+    const key = laneKey(bid, code);
+    if (!plate) return toast('Enter a registration number to scan', true);
+    setActiveLane(root, bid, code);
+    const b = db().barriers.find((x) => x.id === bid);
+    if (!b) return;
+    const r = resolveScan(plate, b);
+    const el = document.getElementById('verdict-' + key);
+
+    if (!r.open) {
+        driveBoom(key, 'BLOCKED');
+        if (el) el.innerHTML = `<span class="result-tag tag-DENIED">NO OFFLINE MATCH</span> <span style="opacity:.7">${esc(r.message)}</span>`;
+        prefillRequest(root, r.fallback, plate);
+        toast(r.message);
+        return;
+    }
+
+    // Open locally (no request-entry/exit) and record the open so getLogs sees it.
+    driveBoom(key, 'ALLOWED');
+    if (el) el.innerHTML = `<span class="result-tag tag-ALLOWED">${r.type.toUpperCase()} OPENED</span> <span style="opacity:.7">${esc(r.message)}</span>`;
+    const integrationId = (bindingFor(state.partnerId, state.siteId) || {}).integrationId || null;
+    try {
+        await API.create('movements', {
+            siteId: state.siteId, integrationId, registrationNumber: plate,
+            time: new Date().toISOString(), type: r.type,
+            categoryId: r.categoryId || null, reservationId: r.reservationId || null,
+            barrierId: bid, source: 'offline',
+        });
+        if (r.consume && r.source === 'booking' && r.recordRef) await API.update('bookings', r.recordRef.id, { consumed: true });
+    } catch (e) { toast('State update failed: ' + e.message, true); }
+
+    const elem = buildMlogElement(plate, r, code);
+    state.pendingMlog[key] = elem;
+    showMlogBox(key, elem);
+    await refresh(true); // pick up consumed flag / new movement without wiping the DOM
+}
+
+async function onLogMovement(root, bid, code) {
+    const key = laneKey(bid, code);
+    const elem = state.pendingMlog[key];
+    if (!elem) return toast('Scan a vehicle at this lane first', true);
+    setActiveLane(root, bid, code);
+    const btn = $$('.lane-mlog-btn', root).find((x) => x.dataset.bid === bid && x.dataset.code === code);
+    if (btn) btn.disabled = true;
+    try {
+        const res = await API.call({ partnerId: state.partnerId, siteId: state.siteId, barrierId: bid, action: 'movement-logs', body: [elem] });
+        updateLaneBox(key, res);
+        toast('movement-logs: ' + res.result);
+        delete state.pendingMlog[key];
+        hideMlogBox(key);
+        await refresh(true);
+    } catch (e) { toast(e.message, true); } finally { if (btn) btn.disabled = false; }
 }
 
 async function onSend(root) {

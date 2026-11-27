@@ -243,13 +243,13 @@ pre.json {
 details summary { cursor: pointer; color: var(--accent); font-size: 12px; }
 
 /* ---------- live lane boxes (one per barrier code) ---------- */
-.barrier-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 12px; margin-bottom: 18px; }
+.barrier-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 14px; margin-bottom: 18px; }
 .lane-box {
     background: #0b0d12;
     color: #e8faf0;
     border: 1px solid #000;
     border-radius: 12px;
-    padding: 12px 14px;
+    padding: 16px 16px 14px;
     font-family: ui-monospace, Menlo, monospace;
 }
 .lane-box.selected { box-shadow: 0 0 0 2px var(--accent); }
@@ -264,6 +264,25 @@ details summary { cursor: pointer; color: var(--accent); font-size: 12px; }
 .mini-boom { display: flex; align-items: center; gap: 10px; margin: 8px 0 6px; }
 .mini-boom .boom-arm-track { width: 120px; height: 26px; }
 .mini-boom .boom-arm { width: 120px; top: 9px; height: 7px; }
+
+/* per-lane scan + offline movement-log sub-box */
+.lane-scan { display: flex; gap: 6px; margin-top: 12px; }
+.lane-scan-inp {
+    flex: 1; min-width: 0;
+    background: #11151d; color: #e8faf0;
+    border: 1px solid #263042; border-radius: 6px;
+    padding: 7px 9px; font-family: inherit; font-size: 12.5px;
+    text-transform: uppercase;
+}
+.lane-scan-inp::placeholder { color: #5b6675; text-transform: none; }
+.lane-scan .btn { flex-shrink: 0; }
+.lane-mlog {
+    margin-top: 12px; padding: 10px;
+    border: 1px dashed #2a3547; border-radius: 8px;
+    background: #0f141c;
+}
+.lane-mlog-info { font-size: 12px; margin-bottom: 8px; color: #cbd5e1; line-height: 1.5; }
+.lane-mlog-info .mono { color: #9aa3b2; }
 
 /* ---------- modal ---------- */
 .modal-overlay { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.5); display: flex; align-items: center; justify-content: center; z-index: 100; padding: 16px; }

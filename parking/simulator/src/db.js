@@ -22,6 +22,7 @@ const EMPTY_DB = {
     collections: [],
     barrierLogs: [],
     availability: [], // per-site category-availability snapshot, adjusted on entry/exit
+    movements: [],        // every barrier open (online + offline); served back by getLogs
 };
 
 // Collections the generic CRUD endpoints may touch, with their primary-key field.
@@ -41,6 +42,7 @@ const COLLECTIONS = {
     occupancy: 'id',
     collections: 'id',
     barrierLogs: 'id',
+    movements: 'id',
 };
 
 function load() {
