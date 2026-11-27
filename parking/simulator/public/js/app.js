@@ -64,6 +64,7 @@ const state = {
     lastResult: null,
     boomTimers: {}, // per-barrier boom animation timers, keyed by barrierId
     pendingMlog: {}, // per-lane movement-log element awaiting "Log movement", keyed by laneKey
+    vehicles: { filters: {}, result: null }, // Vehicles screen: typed filter values (by input id) + last call
 };
 
 const db = () => state.db;
@@ -98,13 +99,14 @@ function render() {
     renderContext();
     renderNav();
     const main = $('#app');
-    const needsSite = ['console', 'config', 'occupancy', 'logs'];
+    const needsSite = ['console', 'vehicles', 'config', 'occupancy', 'logs'];
     let screen = state.screen;
     // Pickers ('partner', 'site') render on demand; only deeper screens are force-redirected
     // when their prerequisites are missing. (Without this, selecting a partner traps you on
     // the site list and the partner breadcrumb can never return to the picker.)
     if (screen !== 'partner' && !state.partnerId) screen = 'partner';
     else if (needsSite.includes(screen) && !state.siteId) screen = 'site';
+    main.classList.toggle('wide', screen === 'vehicles'); // the vehicles table uses the full page width
     main.innerHTML = SCREENS[screen] ? SCREENS[screen]() : SCREENS.partner();
     if (BINDERS[screen]) BINDERS[screen](main);
 }
@@ -131,6 +133,7 @@ function renderContext() {
 
 const NAV = [
     ['console', 'Lane Console'],
+    ['vehicles', 'Vehicles'],
     ['config', 'Configuration'],
     ['occupancy', 'Occupancy'],
     ['logs', 'ms-parking Log'],
@@ -764,6 +767,180 @@ async function onSend(root) {
         await refresh(true);
         renderAvail(); // reflect the ±1 availability adjustment / any occupancy change
     } catch (e) { toast(e.message, true); } finally { if (sendBtn) sendBtn.disabled = false; }
+}
+
+// ---------- Vehicles (whitelisted-vehicles API) ----------
+// Every filter is optional; a blank field is left out of the signed body entirely.
+// Columns follow ms-parking's WhitelistedVehicle response; keys ms-parking omits render as empty cells.
+const VEHICLE_COLS = [
+    ['whitelistId', 'Whitelist ID'],
+    ['registrationNumber', 'Reg. no'],
+    ['vehicleType', 'Vehicle type'],
+    ['createdAt', 'Whitelisted at'],
+    ['validFrom', 'Valid from'],
+    ['validTill', 'Valid till'],
+    ['make', 'Make'],
+    ['model', 'Model'],
+    ['usageType', 'Usage type'],
+    ['managedBy', 'Managed by'],
+    ['tenantId', 'Tenant ID'],
+    ['tenantName', 'Tenant name'],
+    ['userId', 'User ID'],
+];
+const VEHICLE_ID_COLS = new Set(['whitelistId', 'tenantId', 'userId']);
+const VH_INPUTS = ['vh-from-date', 'vh-from-time', 'vh-to-date', 'vh-to-time', 'vh-reg', 'vh-vtype', 'vh-tenant', 'vh-limit', 'vh-offset'];
+
+// ±HH:MM offset of the browser's zone at instant d (DST-aware). ms-parking rejects from/to without an offset.
+function utcOffset(d) {
+    const mins = -d.getTimezoneOffset();
+    const abs = Math.abs(mins);
+    return `${mins >= 0 ? '+' : '-'}${String(Math.floor(abs / 60)).padStart(2, '0')}:${String(abs % 60).padStart(2, '0')}`;
+}
+// Calendar date + clock time → ISO-8601 with the local offset. Time alone is an error; a date alone means 00:00:00.
+function buildTimestamp(label, date, time) {
+    if (!date && !time) return {};
+    if (!date) return { error: `${label}: pick a date for the time` };
+    const t = !time ? '00:00:00' : time.length === 5 ? `${time}:00` : time;
+    const local = new Date(`${date}T${t}`);
+    if (Number.isNaN(local.getTime())) return { error: `${label}: invalid date/time` };
+    return { value: `${date}T${t}${utcOffset(local)}` };
+}
+// limit/offset: blank → not sent; anything else is sent as a number and range-checked by ms-parking.
+function buildInt(label, el) {
+    if (el.validity && el.validity.badInput) return { error: `${label} must be a number` };
+    const raw = el.value.trim();
+    return raw === '' ? {} : { value: Number(raw) };
+}
+// Read the filter form into the request body. Returns { body } or { error }.
+function buildVehiclesBody(root) {
+    const v = (id) => $('#' + id, root).value.trim();
+    const parts = {
+        from: buildTimestamp('From', v('vh-from-date'), v('vh-from-time')),
+        to: buildTimestamp('To', v('vh-to-date'), v('vh-to-time')),
+        vehicleType: { value: v('vh-vtype') || undefined },
+        registrationNumber: { value: v('vh-reg') || undefined },
+        tenantId: { value: v('vh-tenant') || undefined },
+        limit: buildInt('Limit', $('#vh-limit', root)),
+        offset: buildInt('Offset', $('#vh-offset', root)),
+    };
+    const body = {};
+    for (const [key, p] of Object.entries(parts)) {
+        if (p.error) return { error: p.error };
+        if (p.value !== undefined) body[key] = p.value;
+    }
+    return { body };
+}
+
+SCREENS.vehicles = () => {
+    const f = state.vehicles.filters;
+    const val = (id) => esc(f[id] || '');
+    const offset = utcOffset(new Date());
+    return `
+    <h1>Vehicles</h1>
+    <p class="sub">Whitelisted vehicles for this site's integration — <span class="mono">POST /partner/v1/parking/whitelisted-vehicles</span>. Every filter is optional; blank fields are not sent.</p>
+    <div class="card">
+        <h2 style="margin-top:0">Filters</h2>
+        <div class="row">
+            <div><label for="vh-from-date">From — date</label><input id="vh-from-date" type="date" value="${val('vh-from-date')}" /></div>
+            <div><label for="vh-from-time">From — time</label><input id="vh-from-time" type="time" step="1" value="${val('vh-from-time')}" /></div>
+            <div><label for="vh-to-date">To — date</label><input id="vh-to-date" type="date" value="${val('vh-to-date')}" /></div>
+            <div><label for="vh-to-time">To — time</label><input id="vh-to-time" type="time" step="1" value="${val('vh-to-time')}" /></div>
+        </div>
+        <div class="sub" style="margin:6px 0 0">Times are sent in your browser's zone (<span class="mono">${esc(offset)}</span>); a date without a time means 00:00:00.</div>
+        <div class="row">
+            <div><label for="vh-reg">Registration number</label><input id="vh-reg" placeholder="HR26AB1234" maxlength="50" autocomplete="off" value="${val('vh-reg')}" /></div>
+            <div><label for="vh-vtype">Vehicle type</label><input id="vh-vtype" placeholder="4w or 2w" list="vh-vtypes" autocomplete="off" value="${val('vh-vtype')}" /><datalist id="vh-vtypes"><option value="4w"></option><option value="2w"></option></datalist></div>
+            <div><label for="vh-tenant">Tenant ID (UUID)</label><input id="vh-tenant" placeholder="00000000-0000-0000-0000-000000000000" autocomplete="off" value="${val('vh-tenant')}" /></div>
+        </div>
+        <div class="row">
+            <div><label for="vh-limit">Limit</label><input id="vh-limit" type="number" min="1" step="1" placeholder="all rows" value="${val('vh-limit')}" /></div>
+            <div><label for="vh-offset">Offset</label><input id="vh-offset" type="number" min="0" step="1" placeholder="0" value="${val('vh-offset')}" /></div>
+        </div>
+        <label>Request body</label>
+        <pre class="json" id="vh-body">{}</pre>
+        <div class="btnbar">
+            <button class="btn primary" id="vh-fetch">Get whitelisted vehicles</button>
+            <button class="btn ghost" id="vh-clear">Clear filters</button>
+        </div>
+    </div>
+    <div class="card" id="vh-result"></div>`;
+};
+BINDERS.vehicles = (root) => {
+    const preview = () => {
+        const out = buildVehiclesBody(root);
+        const el = $('#vh-body', root);
+        el.textContent = out.error ? `⚠ ${out.error}` : JSON.stringify(out.body, null, 2);
+        el.style.color = out.error ? 'var(--err)' : '';
+    };
+    VH_INPUTS.forEach((id) => {
+        const el = $('#' + id, root);
+        el.addEventListener('input', () => { state.vehicles.filters[id] = el.value; preview(); });
+        el.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); fetchVehicles(root); } });
+    });
+    $('#vh-fetch', root).addEventListener('click', () => fetchVehicles(root));
+    $('#vh-clear', root).addEventListener('click', () => {
+        VH_INPUTS.forEach((id) => { $('#' + id, root).value = ''; });
+        state.vehicles.filters = {};
+        preview();
+    });
+    preview();
+    renderVehiclesResult(root);
+};
+
+async function fetchVehicles(root) {
+    const out = buildVehiclesBody(root);
+    if (out.error) return toast(out.error, true);
+    const btn = $('#vh-fetch', root);
+    btn.disabled = true;
+    try {
+        const res = await API.call({ partnerId: state.partnerId, siteId: state.siteId, action: 'whitelisted-vehicles', body: out.body });
+        state.vehicles.result = { res, offset: out.body.offset || 0, partnerId: state.partnerId, siteId: state.siteId };
+        renderVehiclesResult(root);
+        await refresh(true); // pick up the new ms-parking Log entry
+    } catch (e) { toast(e.message, true); } finally { btn.disabled = false; }
+}
+
+function vehicleCell(v) {
+    if (v === null || v === undefined || v === '') return '';
+    return esc(typeof v === 'object' ? JSON.stringify(v) : v);
+}
+function renderVehiclesResult(root) {
+    const el = $('#vh-result', root);
+    if (!el) return;
+    const r = state.vehicles.result;
+    // A result belongs to the (partner, site) it was fetched for; never show it under another site.
+    const last = r && r.partnerId === state.partnerId && r.siteId === state.siteId ? r : null;
+    if (!last) { el.innerHTML = '<div class="empty">No call yet — set any filters and click Get whitelisted vehicles.</div>'; return; }
+    const { res, offset } = last;
+    const failed = Boolean(res.error) || res.status === null || res.status >= 400;
+    const payload = failed ? null : getPayload(res.response);
+    const vehicles = payload && Array.isArray(payload.vehicles) ? payload.vehicles : null;
+    const pills = [`<span class="pill">HTTP ${res.status ?? '—'}</span>`, `<span class="pill">${res.latencyMs}ms</span>`];
+    if (vehicles) {
+        pills.push(`<span class="pill">${vehicles.length} shown</span>`);
+        if (payload.totalRecords !== undefined) pills.push(`<span class="pill">totalRecords ${esc(payload.totalRecords)}</span>`);
+        if (payload.hasNext !== undefined) pills.push(`<span class="pill">hasNext ${esc(payload.hasNext)}</span>`);
+    }
+    const head = `<div class="inline"><span class="result-tag tag-${failed ? 'DENIED' : 'ALLOWED'}">${failed ? 'FAILED' : 'OK'}</span>${pills.join('')}
+        <span class="spacer"></span><button class="btn sm" id="vh-curl">${COPY_ICON} Curl</button></div>`;
+
+    let body;
+    if (failed) {
+        body = `<div class="empty" style="color:var(--err)">${esc(errorMessage(res) || res.error || 'Request failed')}</div>`;
+    } else if (!vehicles) {
+        body = '<div class="empty">Response has no <span class="mono">vehicles</span> array — see the raw response.</div>';
+    } else {
+        // Known columns first, then any key ms-parking adds later, so nothing is silently dropped.
+        const known = new Set(VEHICLE_COLS.map(([k]) => k));
+        const extra = [...new Set(vehicles.flatMap((r) => Object.keys(r || {})))].filter((k) => !known.has(k));
+        const cols = [...VEHICLE_COLS, ...extra.map((k) => [k, k])];
+        const rows = vehicles.map((r, i) => `<tr><td>${offset + i + 1}</td>${cols.map(([k]) => `<td${VEHICLE_ID_COLS.has(k) ? ' class="mono"' : ''}>${vehicleCell((r || {})[k])}</td>`).join('')}</tr>`).join('');
+        body = `<div class="vh-table-wrap"><table class="vh-table"><thead><tr><th>#</th>${cols.map(([, label]) => `<th>${esc(label)}</th>`).join('')}</tr></thead>
+            <tbody>${rows || `<tr><td colspan="${cols.length + 1}" class="empty">No vehicles match these filters</td></tr>`}</tbody></table></div>`;
+    }
+    el.innerHTML = `${head}<div style="margin-top:10px">${body}</div>
+        <details style="margin-top:8px"><summary>raw request / response</summary><pre class="json">${esc(JSON.stringify({ request: res.request, status: res.status, response: res.response, error: res.error }, null, 2))}</pre></details>`;
+    $('#vh-curl', el).addEventListener('click', () => copyText(buildCurl(res.request), 'curl copied to clipboard'));
 }
 
 // ---------- Configuration ----------

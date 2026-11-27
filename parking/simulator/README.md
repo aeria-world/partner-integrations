@@ -18,8 +18,9 @@ Then open **http://localhost:4100** (set `PORT` to change).
 ## What's here (Phase 1)
 
 - **Flow:** integration-partner → site → barrier → lane console (no login in Phase 1).
-- **5 APIs**, signed server-side (secret never sent to the browser): `category-availabilty`, `request-entry`, `request-exit`, `movement-logs`, `manual-exit`.
+- **6 APIs**, signed server-side (secret never sent to the browser): `category-availabilty`, `whitelisted-vehicles`, `request-entry`, `request-exit`, `movement-logs`, `manual-exit`.
 - **Lane console:** registration-number reader, direction-gated actions, driver display, 6s auto-close **barrier state machine**, force-open, **error injection** (bad signature / expired timestamp).
+- **Vehicles tab:** calls `whitelisted-vehicles` with every optional filter (`from`/`to` via date + time pickers in the browser's zone, `vehicleType`, `registrationNumber`, `tenantId`, `limit`, `offset`), previews the signed body, and shows the result as a table (keys ms-parking omits render as empty cells).
 - **Configuration:** partners (baseUrl + payment flag), per-`(partner, site)` credential bindings, perimeters, barriers (entry/exit/both + codes), categories, parkings/bays.
 - **Vehicles & per-site whitelist**, **occupancy** board + missed-exit reconciliation, **ms-parking log** (newest-first, exportable).
 

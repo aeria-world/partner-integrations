@@ -1,9 +1,11 @@
 'use strict';
 const { generateSignature } = require('./sign');
 
-// The five Phase-1 partner APIs, keyed by the action the UI sends.
+// The partner APIs, keyed by the action the UI sends.
 const ACTIONS = {
     'category-availability': { method: 'GET', path: '/partner/v1/parking/category-availabilty', hasBody: false },
+    // POST so the filters travel in the signed body (the signature does not cover the query string).
+    'whitelisted-vehicles': { method: 'POST', path: '/partner/v1/parking/whitelisted-vehicles', hasBody: true },
     'request-entry': { method: 'POST', path: '/partner/v1/parking/request-entry', hasBody: true },
     'request-exit': { method: 'POST', path: '/partner/v1/parking/request-exit', hasBody: true },
     'movement-logs': { method: 'POST', path: '/partner/v1/parking/movement-logs', hasBody: true },
